@@ -185,7 +185,7 @@ import 'leaflet/dist/leaflet.css';
 
 	function onStatus(s: any) {
 		lastStatus = s;
-		$('gps').innerHTML = s.fix ? `<span class="good">GPS ${s.sat} sats · ${Math.round(s.v)} km/h</span>` : `<span class="warn">GPS no fix (${s.sat} sats)</span>`;
+		$('gps').innerHTML = s.fix ? `<span class="good">GPS ${s.sat} sats · ${Math.round(s.v)} km/h</span>` : (s.gc ? `<span class="warn">GPS no fix (${s.sat} sats)</span>` : '<span class="bad">GPS no data from module</span>');
 		$('bat').textContent = s.mv ? `Battery ${(s.mv / 1000).toFixed(2)} V${s.chg ? ' ⚡' : ''}` : 'USB power';
 		$('radio').innerHTML = s.ok ? `LoRa ${esc(s.pr)} (${esc(s.rc)})` : '<span class="bad">LoRa failed</span>';
 		$('queue').innerHTML = `Queue ${(s.q / 1024).toFixed(1)} KB${s.dr ? ` · <span class="bad">${s.dr} dropped</span>` : ''} · flash ${s.fs}%`;
