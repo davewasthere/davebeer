@@ -3,6 +3,7 @@ _old/
 
 # build output
 dist/
+.astro/
 .output/
 
 # dependencies
