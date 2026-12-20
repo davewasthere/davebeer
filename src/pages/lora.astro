@@ -17,12 +17,14 @@ import 'leaflet/dist/leaflet.css';
 			<button id="connect" type="button">Connect</button>
 			<button id="disconnect" type="button" disabled>Disconnect</button>
 			<label class="toggle"><input id="wake" type="checkbox" checked /> Keep screen on</label>
+			<label class="toggle"><input id="phonegps" type="checkbox" checked /> Phone GPS fallback</label>
 		</div>
 		<div class="status-line"><span id="link" class="dot"></span><span id="status">Not connected</span></div>
 		<div id="error" class="error" hidden></div>
 
 		<div class="pills">
 			<span class="pill" id="gps">GPS –</span>
+			<span class="pill" id="pgps">Phone GPS –</span>
 			<span class="pill" id="bat">Battery –</span>
 			<span class="pill" id="radio">LoRa –</span>
 			<span class="pill" id="queue">Queue –</span>
@@ -189,22 +191,58 @@ import 'leaflet/dist/leaflet.css';
 		$('bat').textContent = s.mv ? `Battery ${(s.mv / 1000).toFixed(2)} V${s.chg ? ' ⚡' : ''}` : 'USB power';
 		$('radio').innerHTML = s.ok ? `LoRa ${esc(s.pr)} (${esc(s.rc)})` : '<span class="bad">LoRa failed</span>';
 		$('queue').innerHTML = `Queue ${(s.q / 1024).toFixed(1)} KB${s.dr ? ` · <span class="bad">${s.dr} dropped</span>` : ''} · flash ${s.fs}%`;
-		if (s.la !== undefined) {
-			const p: [number, number] = [s.la, s.lo];
-			if (!here) here = L.circleMarker(p, { radius: 8, color: '#fff', weight: 2, fillColor: accent, fillOpacity: 1 }).addTo(map);
-			else here.setLatLng(p);
-			const last = track[track.length - 1];
-			if (!last || distM(p, [last[0], last[1]]) > 25) addHit({ k: 'p', la: s.la, lo: s.lo, t: s.t, rt: Date.now() }, true);
-			if (following) map.setView(p, Math.max(map.getZoom(), 13), { animate: false });
-		}
+		if (s.la !== undefined) updatePosition(s.la, s.lo, 'tbeam');
 	}
+
+	// ---------- Position: T-Beam GPS first, phone GPS as fallback ----------
+	let phonePos: { la: number; lo: number; acc: number; at: number } | null = null;
+	let lastTbeamFix = 0;
+	let geoWatch: number | null = null;
+	const tbeamHasFix = () => Date.now() - lastTbeamFix < 10000;
+	const phoneFresh = () => !!phonePos && Date.now() - phonePos.at < 15000 && phonePos.acc < 150;
+
+	function updatePosition(la: number, lo: number, src: 'tbeam' | 'phone') {
+		if (src === 'tbeam') lastTbeamFix = Date.now();
+		else if (tbeamHasFix()) return;  // T-Beam fix wins
+		const p: [number, number] = [la, lo];
+		if (!here) here = L.circleMarker(p, { radius: 8, color: '#fff', weight: 2, fillColor: accent, fillOpacity: 1 }).addTo(map);
+		else here.setLatLng(p);
+		here.setStyle({ fillColor: src === 'tbeam' ? accent : '#3b82f6' });
+		const last = track[track.length - 1];
+		if (!last || distM(p, [last[0], last[1]]) > 25) addHit({ k: 'p', la, lo, src, rt: Date.now() }, true);
+		if (following) map.setView(p, Math.max(map.getZoom(), 13), { animate: false });
+	}
+
+	function startPhoneGps() {
+		if (geoWatch !== null || !('geolocation' in navigator)) return;
+		geoWatch = navigator.geolocation.watchPosition((pos) => {
+			const c = pos.coords;
+			phonePos = { la: c.latitude, lo: c.longitude, acc: c.accuracy, at: Date.now() };
+			$('pgps').innerHTML = `Phone GPS ±${Math.round(c.accuracy)} m${tbeamHasFix() ? '' : ' <span class="good">(in use)</span>'}`;
+			updatePosition(c.latitude, c.longitude, 'phone');
+		}, (err) => {
+			$('pgps').innerHTML = `<span class="bad">Phone GPS: ${esc(err.message || 'unavailable')}</span>`;
+		}, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+	}
+	function stopPhoneGps() {
+		if (geoWatch !== null) navigator.geolocation.clearWatch(geoWatch);
+		geoWatch = null; phonePos = null;
+		$('pgps').textContent = 'Phone GPS off';
+	}
+	$('phonegps').addEventListener('change', (e) => {
+		(e.target as HTMLInputElement).checked ? startPhoneGps() : stopPhoneGps();
+	});
 
 	function onLine(line: string) {
 		let r: any;
 		try { r = JSON.parse(line); } catch { return; }
 		r.rt = Date.now();
-		if (r.k === 's') onStatus(r);
-		else addHit(r, true);
+		if (r.k === 's') { onStatus(r); return; }
+		const draining = !lastStatus || lastStatus.q > 1500 || Date.now() - connectedAt < 3000;
+		if (r.la === undefined && phoneFresh() && !draining) {
+			r.la = +phonePos!.la.toFixed(6); r.lo = +phonePos!.lo.toFixed(6); r.src = 'phone';
+		}
+		addHit(r, true);
 	}
 
 	// ---------- Rendering lists ----------
@@ -249,6 +287,7 @@ import 'leaflet/dist/leaflet.css';
 
 	// ---------- Bluetooth ----------
 	let device: any = null;
+	let connectedAt = 0;
 	let wantConnected = false;
 	let buf = '';
 	const decoder = new TextDecoder();
@@ -279,6 +318,8 @@ import 'leaflet/dist/leaflet.css';
 		buf = '';
 		ch.addEventListener('characteristicvaluechanged', onNotify);
 		await ch.startNotifications();
+		connectedAt = Date.now();
+		if (($('phonegps') as HTMLInputElement).checked) startPhoneGps();
 		setStatus(`Connected to ${device.name || 'T-Beam'}`, 'on');
 		($('connect') as HTMLButtonElement).disabled = true;
 		($('disconnect') as HTMLButtonElement).disabled = false;
@@ -391,6 +432,7 @@ import 'leaflet/dist/leaflet.css';
 		} catch (e) {
 			showError('Could not open browser storage; data will not survive a reload.');
 		}
+		if (($('phonegps') as HTMLInputElement).checked) startPhoneGps();
 		if (!nav.bluetooth) showError('Web Bluetooth is not available here. Use Chrome on Android or desktop (not iOS).');
 	})();
 </script>
